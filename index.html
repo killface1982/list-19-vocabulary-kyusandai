@@ -626,22 +626,48 @@ function pListen(btnId, resId, onAlts) {
 $('pMic').addEventListener('click', () => {
   const q = WORDS[pIdx];
   pListen('pMic', 'pWordRes', alts => {
-    if (heardMatch(q, alts)) pResult('pWordRes', 'ok', `✓ Great! I heard “${escH(alts[0])}”.`, 'いい発音です！');
+    if (fuzzyMatch(q, alts)) pResult('pWordRes', 'ok', `✓ Great! I heard “${escH(alts[0])}”.`, 'いい発音です！');
     else pResult('pWordRes', 'no', `I heard “${escH(alts[0])}”. Listen again and try once more.`, 'もう一度聞いて、言ってみよう。');
   });
 });
 /* sentence check: highlight every word of the example that was heard */
 const words = s => norm(s).trim().split(' ').filter(Boolean);
+/* forgiving pronunciation check for the Listen & repeat practice: accepts near-misses the recognizer
+   produces for Japanese speakers (l/r, b/v, th/s, f/h, si/shi, extra vowels, a missing letter or two) */
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const sndKey = w => w.replace(/^wh/, 'h').replace(/^kn/, 'n').replace(/ph/g, 'f').replace(/th/g, 's').replace(/sh/g, 's')
+  .replace(/ck/g, 'k').replace(/c(?=[eiy])/g, 's').replace(/[cq]/g, 'k').replace(/x/g, 'ks').replace(/z/g, 's')
+  .replace(/v/g, 'b').replace(/l/g, 'r').replace(/f/g, 'h').replace(/w/g, 'h').replace(/d(?=$)/, 't')
+  .replace(/(.)+/g, '$1').replace(/(?!^)[aeiouy]+/g, '').replace(/^[aeiouy]+/, 'a');
+function nearWord(t, h) {
+  if (t === h) return true;
+  if (t.length <= 2) return false;                        /* little words (a, to, is) must be exact */
+  const kt = sndKey(t), kh = sndKey(h);
+  if (kt === kh) return true;
+  if (kt.length >= 3 && lev(kt, kh) <= 1) return true;
+  return lev(t, h) <= (t.length >= 7 ? 2 : 1);
+}
+/* heard tokens plus joined neighbours ("i tem" -> "item", "first name" -> "firstname") */
+const heardToks = a => { const w = words(a), out = [...w]; for (let i = 0; i + 1 < w.length; i++) out.push(w[i] + w[i + 1]); return out; };
+const nearIn = (t, toks) => toks.some(h => nearWord(t, h));
+const fuzzyMatch = (q, alts) => heardMatch(q, alts) || alts.some(a => { const toks = heardToks(a);
+  return q.say.some(s => { const ws = words(s); return ws.length > 1 ? nearIn(ws.join(''), toks) || ws.every(w => nearIn(w, toks)) : nearIn(ws[0], toks); }); });
 $('pExMic').addEventListener('click', () => {
   const q = WORDS[pIdx], target = words(q.ex);
   pListen('pExMic', 'pExRes', alts => {
     let best = null, bestHit = -1;
-    alts.forEach(a => { const heard = new Set(words(a)); const hit = target.map(t => heard.has(t)); const n = hit.filter(Boolean).length; if (n > bestHit) { bestHit = n; best = { a, hit }; } });
+    alts.forEach(a => { const toks = heardToks(a); const hit = target.map(t => nearIn(t, toks)); const n = hit.filter(Boolean).length; if (n > bestHit) { bestHit = n; best = { a, hit }; } });
     const spans = $('pExText').querySelectorAll('.hw');
-    spans.forEach((sp, i) => { const t = words(sp.textContent)[0]; const ok = t ? new Set(words(best.a)).has(t) : true; sp.className = 'hw ' + (ok ? 'got' : 'miss'); });
+    spans.forEach((sp, i) => { const t = words(sp.textContent)[0]; const ok = t ? nearIn(t, heardToks(best.a)) : true; sp.className = 'hw ' + (ok ? 'got' : 'miss'); });
     const pct = Math.round(bestHit / target.length * 100);
-    const keyOk = heardMatch(q, [best.a]);   /* the vocab word itself must be heard */
-    if (pct >= 85 && keyOk) pResult('pExRes', 'ok', `✓ Great! ${bestHit} of ${target.length} words heard.`, 'とても上手です！');
+    const keyOk = fuzzyMatch(q, [best.a]);   /* the vocab word itself must be heard */
+    if (pct >= 70 && keyOk) pResult('pExRes', 'ok', `✓ Great! ${bestHit} of ${target.length} words heard.`, 'とても上手です！');
     else if (!keyOk) pResult('pExRes', 'no', `Almost! ${bestHit} of ${target.length} words heard, but I didn't hear “${escH(q.w)}” clearly. Try again.`, `おしい！「${escH(q.w)}」をはっきり言ってみよう。`);
     else pResult('pExRes', 'no', `${bestHit} of ${target.length} words heard. Try the grey words again. Use 🐢 Slow to listen.`, 'グレーの単語に気をつけて、もう一度。🐢でゆっくり聞けます。');
   });
